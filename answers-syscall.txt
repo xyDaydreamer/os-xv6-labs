@@ -1,0 +1,19 @@
+1. The backtrace shows syscall() was called by usertrap(). usertrap()
+   handles traps from user mode and dispatches ecall traps to syscall().
+
+2. The value in a7 at the first system-call breakpoint is 15, which is
+   SYS_open. The init program first opens "console"; the generated open
+   stub loads SYS_open into a7 before executing ecall.
+
+3. The previous privilege mode was user mode. In sstatus, the SPP bit is
+   clear for traps that came from user space.
+
+4. After replacing num with *(int *)0, the faulting instruction is the
+   load from virtual address 0. The destination register is the compiler's
+   temporary register used for num.
+
+5. xv6 panics because the kernel takes a load page fault while dereferencing
+   address 0, and kerneltrap() treats unexpected kernel faults as fatal.
+
+6. The process running at the first syscall fault is init, whose pid is 1.
+   init is the first user process created by xv6.

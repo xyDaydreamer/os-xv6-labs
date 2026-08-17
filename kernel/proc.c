@@ -146,6 +146,9 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
+  p->interpose_mask = 0;
+  p->interpose_path[0] = 0;
+
   return p;
 }
 
@@ -165,6 +168,8 @@ freeproc(struct proc *p)
   p->pid = 0;
   p->parent = 0;
   p->name[0] = 0;
+  p->interpose_mask = 0;
+  p->interpose_path[0] = 0;
   p->chan = 0;
   p->killed = 0;
   p->xstate = 0;
@@ -286,6 +291,8 @@ kfork(void)
   np->cwd = idup(p->cwd);
 
   safestrcpy(np->name, p->name, sizeof(p->name));
+  np->interpose_mask = p->interpose_mask;
+  safestrcpy(np->interpose_path, p->interpose_path, sizeof(p->interpose_path));
 
   pid = np->pid;
 
