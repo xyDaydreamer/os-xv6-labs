@@ -103,5 +103,10 @@ struct proc {
   struct context context;      // swtch() here to run process
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
+  int alarm_interval;          // ticks between alarm handler calls
+  int alarm_ticks;             // ticks since last alarm
+  uint64 alarm_handler;        // user alarm handler address
+  int alarm_active;            // handler is currently running
+  struct trapframe alarm_trapframe; // saved user registers during alarm
   char name[16];               // Process name (debugging)
 };

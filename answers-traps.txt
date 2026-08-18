@@ -1,0 +1,26 @@
+1. RISC-V passes function arguments in registers a0 through a7.
+   In main's call to printf, the format string is in a0, the value
+   f(8)+1 is in a1, and 13 is in a2.
+
+2. In user/call.asm, main does not contain a call to f, and f does
+   not contain a call to g. The compiler optimized the code: g is
+   inlined into f, and main constant-folds f(8)+1 to 12.
+
+3. In this build, printf is located at address 0x706 in user/call.asm.
+
+4. The call to printf in main is the jal instruction at address 0x30.
+   The return address placed in ra is the next instruction, 0x34.
+
+5. The code
+      unsigned int i = 0x00646c72;
+      printf("H%x Wo%s", 57616, (char *) &i);
+   prints:
+      He110 World
+   57616 is 0xe110, and little-endian order stores i as bytes
+   72 6c 64 00, which are "rld\0". On a big-endian machine, i should
+   be 0x726c6400 to produce the same byte sequence in memory. The
+   integer 57616 does not need to change.
+
+6. printf("x=%d y=%d", 3) prints x=3 and then an unpredictable value
+   for y, because the format asks for a second integer argument that was
+   not supplied, so printf reads whatever happens to be in the next slot.
