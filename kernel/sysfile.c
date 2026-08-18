@@ -6,6 +6,7 @@
 
 #include "types.h"
 #include "riscv.h"
+#include "memlayout.h"
 #include "defs.h"
 #include "param.h"
 #include "stat.h"
@@ -118,6 +119,72 @@ sys_fstat(void)
     return -1;
   return filestat(f, st);
 }
+
+#ifdef LAB_MMAP
+uint64
+sys_mmap(void)
+{
+  uint64 addr, length, offset;
+  int prot, flags, fd;
+  struct file *f;
+  struct proc *p = myproc();
+  struct vma *v = 0;
+
+  argaddr(0, &addr);
+  argaddr(1, &length);
+  argint(2, &prot);
+  argint(3, &flags);
+  if(argfd(4, &fd, &f) < 0)
+    return -1;
+  argaddr(5, &offset);
+
+  if(addr != 0 || length == 0)
+    return -1;
+  if((prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0)
+    return -1;
+  if(flags != MAP_PRIVATE && flags != MAP_SHARED)
+    return -1;
+  if((offset % PGSIZE) != 0)
+    return -1;
+  if(f->type != FD_INODE)
+    return -1;
+  if((prot & PROT_READ) && !f->readable)
+    return -1;
+  if(flags == MAP_SHARED && (prot & PROT_WRITE) && !f->writable)
+    return -1;
+
+  length = PGROUNDUP(length);
+  if(length == 0 || length >= p->mmap_base)
+    return -1;
+
+  for(int i = 0; i < NVMA; i++){
+    if(!p->vmas[i].used){
+      v = &p->vmas[i];
+      break;
+    }
+  }
+  if(v == 0)
+    return -1;
+
+  uint64 mapaddr = PGROUNDDOWN(p->mmap_base - length);
+  if(mapaddr < p->sz || mapaddr >= TRAPFRAME)
+    return -1;
+
+  ilock(f->ip);
+  v->filesz = f->ip->size;
+  iunlock(f->ip);
+
+  v->used = 1;
+  v->addr = mapaddr;
+  v->len = length;
+  v->prot = prot;
+  v->flags = flags;
+  v->offset = offset;
+  v->file = filedup(f);
+  p->mmap_base = mapaddr;
+  return mapaddr;
+}
+#endif
 
 // Create the path new as a link to the same inode as old.
 uint64
@@ -503,3 +570,17 @@ sys_pipe(void)
   }
   return 0;
 }
+
+#ifdef LAB_MMAP
+uint64
+sys_munmap(void)
+{
+  uint64 addr, length;
+
+  argaddr(0, &addr);
+  argaddr(1, &length);
+  if(vmunmap(addr, length) < 0)
+    return -1;
+  return 0;
+}
+#endif

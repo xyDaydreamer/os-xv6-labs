@@ -145,6 +145,10 @@ found:
   memset(&p->context, 0, sizeof(p->context));
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
+#ifdef LAB_MMAP
+  memset(p->vmas, 0, sizeof(p->vmas));
+  p->mmap_base = TRAPFRAME;
+#endif
 
   return p;
 }
@@ -169,6 +173,10 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+#ifdef LAB_MMAP
+  memset(p->vmas, 0, sizeof(p->vmas));
+  p->mmap_base = TRAPFRAME;
+#endif
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -279,6 +287,15 @@ kfork(void)
   // Cause fork to return 0 in the child.
   np->trapframe->a0 = 0;
 
+#ifdef LAB_MMAP
+  np->mmap_base = p->mmap_base;
+  for(i = 0; i < NVMA; i++){
+    np->vmas[i] = p->vmas[i];
+    if(np->vmas[i].used)
+      np->vmas[i].file = filedup(np->vmas[i].file);
+  }
+#endif
+
   // increment reference counts on open file descriptors.
   for(i = 0; i < NOFILE; i++)
     if(p->ofile[i])
@@ -328,6 +345,9 @@ kexit(int status)
   if(p == initproc)
     panic("init exiting");
 
+#ifdef LAB_MMAP
+  vmaunmapall(p);
+#endif
   // Close all open files.
   for(int fd = 0; fd < NOFILE; fd++){
     if(p->ofile[fd]){

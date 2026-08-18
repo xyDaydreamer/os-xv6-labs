@@ -7,6 +7,9 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "fs.h"
+#include "sleeplock.h"
+#include "file.h"
+#include "fcntl.h"
 
 /*
  * the kernel's page table.
@@ -386,7 +389,7 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
     va0 = PGROUNDDOWN(srcva);
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0) {
-      if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
+      if((pa0 = vmfault(pagetable, va0, 1)) == 0) {
         return -1;
       }
     }
@@ -415,8 +418,11 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   while(got_null == 0 && max > 0){
     va0 = PGROUNDDOWN(srcva);
     pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
-      return -1;
+    if(pa0 == 0) {
+      if((pa0 = vmfault(pagetable, va0, 1)) == 0) {
+        return -1;
+      }
+    }
     n = PGSIZE - (srcva - va0);
     if(n > max)
       n = max;
@@ -445,6 +451,107 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   }
 }
 
+#ifdef LAB_MMAP
+static struct vma *
+findvma(struct proc *p, uint64 va)
+{
+  for(int i = 0; i < NVMA; i++){
+    struct vma *v = &p->vmas[i];
+    if(v->used && va >= v->addr && va < v->addr + v->len)
+      return v;
+  }
+  return 0;
+}
+
+static int
+vmawriteback(struct proc *p, struct vma *v, uint64 addr, uint64 len)
+{
+  uint64 end = addr + len;
+
+  if((v->flags & MAP_SHARED) == 0 || (v->prot & PROT_WRITE) == 0)
+    return 0;
+
+  for(uint64 a = addr; a < end; a += PGSIZE){
+    uint64 pa = walkaddr(p->pagetable, a);
+    if(pa == 0)
+      continue;
+
+    uint64 fileoff = v->offset + (a - v->addr);
+    if(fileoff >= v->filesz)
+      continue;
+    uint64 n = PGSIZE;
+    if(fileoff + n > v->filesz)
+      n = v->filesz - fileoff;
+
+    begin_op();
+    ilock(v->file->ip);
+    if(writei(v->file->ip, 0, pa, fileoff, n) != n){
+      iunlock(v->file->ip);
+      end_op();
+      return -1;
+    }
+    iunlock(v->file->ip);
+    end_op();
+  }
+  return 0;
+}
+
+int
+vmunmap(uint64 addr, uint64 length)
+{
+  struct proc *p = myproc();
+  uint64 end;
+
+  if(length == 0)
+    return -1;
+
+  end = PGROUNDUP(addr + length);
+  addr = PGROUNDDOWN(addr);
+  if(end <= addr)
+    return -1;
+  length = end - addr;
+
+  for(int i = 0; i < NVMA; i++){
+    struct vma *v = &p->vmas[i];
+    if(!v->used)
+      continue;
+
+    uint64 vend = v->addr + v->len;
+    if(addr < v->addr || end > vend)
+      continue;
+    if(addr != v->addr && end != vend)
+      return -1;
+
+    if(vmawriteback(p, v, addr, length) < 0)
+      return -1;
+    uvmunmap(p->pagetable, addr, length / PGSIZE, 1);
+
+    if(addr == v->addr && length == v->len){
+      fileclose(v->file);
+      memset(v, 0, sizeof(*v));
+    } else if(addr == v->addr){
+      v->addr += length;
+      v->offset += length;
+      v->len -= length;
+    } else {
+      v->len -= length;
+    }
+    return 0;
+  }
+
+  return -1;
+}
+
+void
+vmaunmapall(struct proc *p)
+{
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].used)
+      vmunmap(p->vmas[i].addr, p->vmas[i].len);
+  }
+}
+#endif
+
 // allocate and map user memory if process is referencing a page
 // that was lazily allocated in sys_sbrk().
 // returns 0 if va is invalid or already mapped, or if
@@ -452,12 +559,53 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 uint64
 vmfault(pagetable_t pagetable, uint64 va, int read)
 {
-  uint64 mem;
   struct proc *p = myproc();
+  uint64 mem;
+
+  va = PGROUNDDOWN(va);
+#ifdef LAB_MMAP
+  struct vma *v = findvma(p, va);
+  if(v){
+    if(ismapped(pagetable, va))
+      return 0;
+    if(read){
+      if((v->prot & PROT_READ) == 0)
+        return 0;
+    } else {
+      if((v->prot & PROT_WRITE) == 0)
+        return 0;
+    }
+
+    mem = (uint64) kalloc();
+    if(mem == 0)
+      return 0;
+    memset((void *)mem, 0, PGSIZE);
+
+    ilock(v->file->ip);
+    if(readi(v->file->ip, 0, mem, v->offset + (va - v->addr), PGSIZE) < 0){
+      iunlock(v->file->ip);
+      kfree((void *)mem);
+      return 0;
+    }
+    iunlock(v->file->ip);
+
+    int perm = PTE_U;
+    if(v->prot & PROT_READ)
+      perm |= PTE_R;
+    if(v->prot & PROT_WRITE)
+      perm |= PTE_W | PTE_R;
+    if(v->prot & PROT_EXEC)
+      perm |= PTE_X;
+    if(mappages(pagetable, va, PGSIZE, mem, perm) != 0){
+      kfree((void *)mem);
+      return 0;
+    }
+    return mem;
+  }
+#endif
 
   if (va >= p->sz)
     return 0;
-  va = PGROUNDDOWN(va);
   if(ismapped(pagetable, va)) {
     return 0;
   }

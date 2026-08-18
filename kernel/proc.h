@@ -81,6 +81,21 @@ struct trapframe {
 
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+#ifdef LAB_MMAP
+#define NVMA 16
+
+struct vma {
+  int used;
+  uint64 addr;
+  uint64 len;
+  int prot;
+  int flags;
+  uint64 offset;
+  uint64 filesz;
+  struct file *file;
+};
+#endif
+
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -103,5 +118,9 @@ struct proc {
   struct context context;      // swtch() here to run process
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
+#ifdef LAB_MMAP
+  struct vma vmas[NVMA];       // Memory mapped file regions
+  uint64 mmap_base;            // Next high virtual address for mmap
+#endif
   char name[16];               // Process name (debugging)
 };
