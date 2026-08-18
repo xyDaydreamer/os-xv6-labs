@@ -18,15 +18,96 @@ struct run {
   struct run *next;
 };
 
+#define STEAL_BATCH 64
+
 struct {
   struct spinlock lock;
   struct run *freelist;
-} kmem;
+} kmem[NCPU];
+
+static void
+push_free(int cpu, struct run *r)
+{
+  r->next = kmem[cpu].freelist;
+  kmem[cpu].freelist = r;
+}
+
+static struct run*
+pop_free(int cpu)
+{
+  struct run *r;
+
+  r = kmem[cpu].freelist;
+  if(r)
+    kmem[cpu].freelist = r->next;
+  return r;
+}
+
+static int
+try_acquire_kmem(struct spinlock *lk)
+{
+  push_off();
+  if(holding(lk))
+    panic("try_acquire_kmem");
+
+  if(lk->locked){
+    pop_off();
+    return 0;
+  }
+
+#ifdef LAB_LOCK
+  __sync_fetch_and_add(&(lk->n), 1);
+#endif
+
+  if(__sync_lock_test_and_set(&lk->locked, 1) != 0){
+#ifdef LAB_LOCK
+    __sync_fetch_and_add(&(lk->nts), 1);
+#endif
+    pop_off();
+    return 0;
+  }
+
+  __sync_synchronize();
+  lk->cpu = mycpu();
+  return 1;
+}
+
+static void
+put_batch(int preferred, struct run *head, struct run *tail)
+{
+  if(head == 0)
+    return;
+
+  for(int off = 0; off < NCPU; off++){
+    int cpu = (preferred + off) % NCPU;
+
+    if(try_acquire_kmem(&kmem[cpu].lock)){
+      if(head == tail){
+        push_free(cpu, head);
+      } else {
+        tail->next = kmem[cpu].freelist;
+        kmem[cpu].freelist = head;
+      }
+      release(&kmem[cpu].lock);
+      return;
+    }
+  }
+
+  acquire(&kmem[preferred].lock);
+  if(head == tail){
+    push_free(preferred, head);
+  } else {
+    tail->next = kmem[preferred].freelist;
+    kmem[preferred].freelist = head;
+  }
+  release(&kmem[preferred].lock);
+}
 
 void
 kinit()
 {
-  initlock(&kmem.lock, "kmem");
+  for(int i = 0; i < NCPU; i++)
+    initlock(&kmem[i].lock, "kmem");
   freerange(end, (void*)PHYSTOP);
 }
 
@@ -47,6 +128,7 @@ void
 kfree(void *pa)
 {
   struct run *r;
+  int cpu;
 
   if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
@@ -56,10 +138,54 @@ kfree(void *pa)
 
   r = (struct run*)pa;
 
-  acquire(&kmem.lock);
-  r->next = kmem.freelist;
-  kmem.freelist = r;
-  release(&kmem.lock);
+  push_off();
+  cpu = cpuid();
+  put_batch(cpu, r, r);
+  pop_off();
+}
+
+static struct run*
+steal_pages(int cpu)
+{
+  struct run *head, *tail, *r;
+  int n, saw_locked;
+
+  do {
+    saw_locked = 0;
+    for(int off = 1; off < NCPU; off++){
+      int i = (cpu + off) % NCPU;
+
+      if(!try_acquire_kmem(&kmem[i].lock)){
+        saw_locked = 1;
+        continue;
+      }
+
+      head = kmem[i].freelist;
+      if(head == 0){
+        release(&kmem[i].lock);
+        continue;
+      }
+
+      tail = head;
+      n = 1;
+      while(n < STEAL_BATCH && tail->next){
+        tail = tail->next;
+        n++;
+      }
+      kmem[i].freelist = tail->next;
+      tail->next = 0;
+      release(&kmem[i].lock);
+
+      r = head;
+      head = r->next;
+      r->next = 0;
+      if(head)
+        put_batch(cpu, head, tail);
+      return r;
+    }
+  } while(saw_locked);
+
+  return 0;
 }
 
 // Allocate one 4096-byte page of physical memory.
@@ -69,12 +195,27 @@ void *
 kalloc(void)
 {
   struct run *r;
+  int cpu;
 
-  acquire(&kmem.lock);
-  r = kmem.freelist;
-  if(r)
-    kmem.freelist = r->next;
-  release(&kmem.lock);
+  push_off();
+  cpu = cpuid();
+  r = 0;
+
+  if(try_acquire_kmem(&kmem[cpu].lock)){
+    r = pop_free(cpu);
+    release(&kmem[cpu].lock);
+  }
+
+  if(r == 0){
+    r = steal_pages(cpu);
+    if(r == 0){
+      acquire(&kmem[cpu].lock);
+      r = pop_free(cpu);
+      release(&kmem[cpu].lock);
+    }
+  }
+
+  pop_off();
 
   if(r)
     memset((char*)r, 5, PGSIZE); // fill with junk
