@@ -1,0 +1,32 @@
+1. In the print_pgtbl output, the low virtual pages belong to the
+   pgtbltest process image: text, data, bss, heap, and stack. Leaf PTEs
+   with permissions such as 0x5b are valid, user-accessible, readable,
+   and executable; data/stack pages have readable and writable user
+   permissions such as 0xd7 or 0x17. xv6 maps these virtual pages to
+   physical pages that are not necessarily consecutive.
+
+2. Near the top of the user address space, the invalid entries correspond
+   to unmapped guard space. USYSCALL is mapped just below TRAPFRAME with
+   user read permission, so user code can read the cached PID but cannot
+   write it. TRAPFRAME is mapped for the kernel's trap path and is not
+   user-accessible. TRAMPOLINE is mapped at the highest page and is
+   executable code shared by the kernel and all user page tables.
+
+3. Other system calls that only return small, read-mostly values could be
+   sped up with the same shared-page idea. For example, uptime could keep
+   a kernel-updated tick count in the shared page, and gettimeofday-style
+   calls could read time data without entering the kernel. The kernel
+   would remain the only writer; user processes would map the page
+   read-only.
+
+4. In vmprint, non-leaf PTEs point to lower-level page-table pages.
+   Leaf PTEs at low virtual addresses correspond to pgtbltest's user
+   memory. Their permission bits match the earlier print_pgtbl output:
+   executable pages include PTE_X, writable pages include PTE_W, and user
+   pages include PTE_U.
+
+5. The top leaf pages in vmprint correspond to USYSCALL, TRAPFRAME, and
+   TRAMPOLINE. USYSCALL is readable by user code and holds struct
+   usyscall.pid. TRAPFRAME stores saved user registers for trap entry and
+   return and is not mapped with PTE_U. TRAMPOLINE contains the trap entry
+   and return code and is executable.

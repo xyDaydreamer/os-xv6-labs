@@ -10,6 +10,10 @@
 #include "defs.h"
 
 void freerange(void *pa_start, void *pa_end);
+#ifdef LAB_PGTBL
+void freesuperrange(void *pa_start, void *pa_end);
+void superfree(void *pa);
+#endif
 
 extern char end[]; // first address after kernel.
                    // defined by kernel.ld.
@@ -23,11 +27,29 @@ struct {
   struct run *freelist;
 } kmem;
 
+#ifdef LAB_PGTBL
+#define NSUPERPG 16
+
+struct {
+  struct spinlock lock;
+  struct run *freelist;
+} supermem;
+
+char *super_start;
+#endif
+
 void
 kinit()
 {
   initlock(&kmem.lock, "kmem");
+#ifdef LAB_PGTBL
+  initlock(&supermem.lock, "supermem");
+  super_start = (char*)(PHYSTOP - NSUPERPG * SUPERPGSIZE);
+  freerange(end, super_start);
+  freesuperrange(super_start, (void*)PHYSTOP);
+#else
   freerange(end, (void*)PHYSTOP);
+#endif
 }
 
 void
@@ -80,3 +102,51 @@ kalloc(void)
     memset((char*)r, 5, PGSIZE); // fill with junk
   return (void*)r;
 }
+
+#ifdef LAB_PGTBL
+void
+freesuperrange(void *pa_start, void *pa_end)
+{
+  char *p;
+
+  p = (char*)(((uint64)pa_start + SUPERPGSIZE - 1) & ~(SUPERPGSIZE - 1));
+  for(; p + SUPERPGSIZE <= (char*)pa_end; p += SUPERPGSIZE)
+    superfree(p);
+}
+
+void
+superfree(void *pa)
+{
+  struct run *r;
+
+  if(((uint64)pa % SUPERPGSIZE) != 0 ||
+     (char*)pa < super_start ||
+     (uint64)pa >= PHYSTOP)
+    panic("superfree");
+
+  memset(pa, 1, SUPERPGSIZE);
+
+  r = (struct run*)pa;
+
+  acquire(&supermem.lock);
+  r->next = supermem.freelist;
+  supermem.freelist = r;
+  release(&supermem.lock);
+}
+
+void *
+superalloc(void)
+{
+  struct run *r;
+
+  acquire(&supermem.lock);
+  r = supermem.freelist;
+  if(r)
+    supermem.freelist = r->next;
+  release(&supermem.lock);
+
+  if(r)
+    memset((char*)r, 5, SUPERPGSIZE);
+  return (void*)r;
+}
+#endif
