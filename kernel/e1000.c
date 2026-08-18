@@ -9,6 +9,7 @@
 
 #define TX_RING_SIZE 16
 static struct tx_desc tx_ring[TX_RING_SIZE] __attribute__((aligned(16)));
+static char *tx_bufs[TX_RING_SIZE];
 
 #define RX_RING_SIZE 16
 static struct rx_desc rx_ring[RX_RING_SIZE] __attribute__((aligned(16)));
@@ -43,6 +44,7 @@ e1000_init(uint32 *xregs)
   for (i = 0; i < TX_RING_SIZE; i++) {
     tx_ring[i].status = E1000_TXD_STAT_DD;
     tx_ring[i].addr = 0;
+    tx_bufs[i] = 0;
   }
   regs[E1000_TDBAL] = (uint64) tx_ring;
   if(sizeof(tx_ring) % 128 != 0)
@@ -93,31 +95,73 @@ e1000_init(uint32 *xregs)
 int
 e1000_transmit(char *buf, int len)
 {
-  //
-  // Your code here.
-  //
-  // buf contains an ethernet frame; program it into
-  // the TX descriptor ring so that the e1000 sends it. Stash
-  // a pointer so that it can be freed after send completes.
-  //
-  // return 0 on success.
-  // return -1 on failure (e.g., there is no descriptor available)
-  // so that the caller knows to free buf.
-  //
+  uint32 tail;
 
-  
+  acquire(&e1000_lock);
+
+  tail = regs[E1000_TDT];
+  if((tx_ring[tail].status & E1000_TXD_STAT_DD) == 0){
+    release(&e1000_lock);
+    return -1;
+  }
+
+  if(tx_bufs[tail]){
+    kfree(tx_bufs[tail]);
+    tx_bufs[tail] = 0;
+  }
+
+  tx_ring[tail].addr = (uint64)buf;
+  tx_ring[tail].length = len;
+  tx_ring[tail].cso = 0;
+  tx_ring[tail].cmd = E1000_TXD_CMD_EOP | E1000_TXD_CMD_RS;
+  tx_ring[tail].status = 0;
+  tx_ring[tail].css = 0;
+  tx_ring[tail].special = 0;
+  tx_bufs[tail] = buf;
+
+  regs[E1000_TDT] = (tail + 1) % TX_RING_SIZE;
+
+  release(&e1000_lock);
   return 0;
 }
 
 static void
 e1000_recv(void)
 {
-  //
-  // Your code here.
-  //
-  // Check for packets that have arrived from the e1000
-  // Create and deliver a buf for each packet (using net_rx()).
-  //
+  while(1){
+    uint32 tail;
+    char *buf;
+    char *newbuf;
+    int len;
+
+    acquire(&e1000_lock);
+
+    tail = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
+    if((rx_ring[tail].status & E1000_RXD_STAT_DD) == 0){
+      release(&e1000_lock);
+      break;
+    }
+
+    buf = (char*)rx_ring[tail].addr;
+    len = rx_ring[tail].length;
+    newbuf = kalloc();
+    if(newbuf == 0){
+      rx_ring[tail].status = 0;
+      rx_ring[tail].length = 0;
+      regs[E1000_RDT] = tail;
+      release(&e1000_lock);
+      continue;
+    }
+
+    rx_ring[tail].addr = (uint64)newbuf;
+    rx_ring[tail].status = 0;
+    rx_ring[tail].length = 0;
+    regs[E1000_RDT] = tail;
+
+    release(&e1000_lock);
+
+    net_rx(buf, len);
+  }
 
 }
 
